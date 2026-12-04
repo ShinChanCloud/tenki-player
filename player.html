@@ -34,19 +34,33 @@
   var lastError = '-';
   var skipCount = 0;
   var mutedRetry = false;
+  var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
+  var fallbackTried = false; // 代替方式（playerVars指定）での作り直し済みか
+  var loadMode = 'loadPlaylist';
 
   var STATE_NAMES = {
     '-1': '未開始', '0': '終了', '1': '再生中',
     '2': '一時停止', '3': 'バッファリング', '5': 'キュー済み'
   };
+  var ERROR_MEANINGS = {
+    '2': 'パラメータ不正', '5': 'プレイヤーエラー',
+    '100': '動画が見つからない', '101': '埋め込み禁止', '150': '埋め込み禁止'
+  };
+
+  function errorLabel() {
+    if (lastError === '-') return '-';
+    var m = ERROR_MEANINGS[lastError];
+    return m ? lastError + '（' + m + '）' : lastError;
+  }
 
   function renderStatus() {
     var sec = Math.floor((Date.now() - startAt) / 1000);
     statusEl.textContent =
       '状態: ' + stateName +
-      ' / エラー: ' + lastError +
+      ' / エラー: ' + errorLabel() +
       ' / 経過: ' + sec + '秒' +
-      ' / list: ' + (listId ? 'あり' : 'なし');
+      ' / list: ' + (listId ? listId.slice(0, 12) : 'なし') +
+      ' / 方式: ' + loadMode;
   }
   setInterval(renderStatus, 500);
   renderStatus();
@@ -69,6 +83,10 @@
     try { player.playVideo(); } catch (e) {}
   }
 
+  function applyShuffle() {
+    try { player.setShuffle(true); } catch (e) {}
+  }
+
   // 自動再生リトライ: 2/4/6秒に playVideo 再試行、8秒で mute して再生、10秒で unMute
   function scheduleRetries() {
     [2000, 4000, 6000].forEach(function (ms) {
@@ -87,50 +105,86 @@
     }, 10000);
   }
 
+  function onPlayerError(e) {
+    lastError = String(e.data);
+    bridge('onError', e.data);
+    // 再生が始まる前にエラー2（パラメータ不正）が出たら、loadPlaylist 方式の
+    // 指定が合っていない可能性があるため、プレイリストを playerVars で
+    // 指定する代替方式でプレイヤーを作り直して一度だけ再試行する。
+    if (e.data === 2 && !everStarted && !fallbackTried) {
+      fallbackTried = true;
+      stateName = '代替方式で再試行中';
+      renderStatus();
+      createPlayer(true);
+      return;
+    }
+    // 動画単位のエラーは次の動画へ。連続10回で停止（無限ループ防止）。
+    skipCount++;
+    if (skipCount <= 10) {
+      stateName = 'エラー→次の動画へ(' + skipCount + '/10)';
+      try { player.nextVideo(); } catch (err) {}
+    } else {
+      stateName = '連続エラーのため停止';
+    }
+    renderStatus();
+  }
+
+  function onPlayerStateChange(e) {
+    stateCode = e.data;
+    stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
+    if (e.data === 5 || e.data === 3 || e.data === 1) {
+      everStarted = true;
+      applyShuffle(); // 読み込み直後の setShuffle が早すぎた場合の保険
+    }
+    if (e.data === 1) {
+      skipCount = 0; // 再生できたら連続エラー数えをリセット
+      var title = '';
+      try { title = player.getVideoData().title || ''; } catch (err) {}
+      bridge('onTitle', title);
+    }
+    bridge('onState', e.data);
+    renderStatus();
+  }
+
+  // useVarsList=false: onReady で loadPlaylist({listType:'playlist', list, index:0})
+  // useVarsList=true : プレイリストを playerVars で指定（代替方式、origin 指定なし）
+  function createPlayer(useVarsList) {
+    loadMode = useVarsList ? 'playerVars' : 'loadPlaylist';
+    var wrap = document.getElementById('wrap');
+    wrap.innerHTML = '<div id="player"></div>';
+    var vars = { autoplay: 1, playsinline: 1, rel: 0 };
+    if (useVarsList) {
+      vars.listType = 'playlist';
+      vars.list = listId;
+    } else {
+      vars.origin = ORIGIN;
+    }
+    player = new YT.Player('player', {
+      width: '100%',
+      height: '100%',
+      playerVars: vars,
+      events: {
+        onReady: function () {
+          if (!useVarsList) {
+            player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
+          }
+          applyShuffle();
+          tryPlay();
+          scheduleRetries();
+        },
+        onStateChange: onPlayerStateChange,
+        onError: onPlayerError
+      }
+    });
+  }
+
   window.onYouTubeIframeAPIReady = function () {
     if (!listId) {
       stateName = 'listパラメータなし';
       renderStatus();
       return;
     }
-    player = new YT.Player('player', {
-      width: '100%',
-      height: '100%',
-      playerVars: { autoplay: 1, playsinline: 1, rel: 0, origin: ORIGIN },
-      events: {
-        onReady: function () {
-          player.loadPlaylist({ list: listId, listType: 'playlist', index: 0 });
-          try { player.setShuffle(true); } catch (e) {}
-          tryPlay();
-          scheduleRetries();
-        },
-        onStateChange: function (e) {
-          stateCode = e.data;
-          stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
-          if (e.data === 1) {
-            skipCount = 0; // 再生できたら連続エラー数えをリセット
-            var title = '';
-            try { title = player.getVideoData().title || ''; } catch (err) {}
-            bridge('onTitle', title);
-          }
-          bridge('onState', e.data);
-          renderStatus();
-        },
-        onError: function (e) {
-          lastError = String(e.data);
-          bridge('onError', e.data);
-          // 動画単位のエラーは次の動画へ。連続10回で停止（無限ループ防止）。
-          skipCount++;
-          if (skipCount <= 10) {
-            stateName = 'エラー→次の動画へ(' + skipCount + '/10)';
-            try { player.nextVideo(); } catch (err) {}
-          } else {
-            stateName = '連続エラーのため停止';
-          }
-          renderStatus();
-        }
-      }
-    });
+    createPlayer(false);
   };
 
   // アプリ側の操作ボタンから呼ばれる関数
