@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>トロ天気 プレイヤー</title>
+<style>
+  html, body { margin:0; padding:0; background:#000; height:100%; overflow:hidden; }
+  #wrap { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
+  /* 16:9 を保ちながら画面いっぱいにセンタリング */
+  #player { width:100vw; height:56.25vw; max-width:177.78vh; max-height:100vh; }
+  #status {
+    position:absolute; left:0; right:0; bottom:0;
+    color:#bdbdbd; background:rgba(0,0,0,0.55);
+    font:12px/1.6 monospace; padding:2px 8px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+</style>
+<script src="https://www.youtube.com/iframe_api"></script>
+</head>
+<body>
+<div id="wrap"><div id="player"></div></div>
+<div id="status">初期化中…</div>
+<script>
+(function () {
+  var ORIGIN = 'https://shinchancloud.github.io';
+  var listId = new URLSearchParams(location.search).get('list');
+  var statusEl = document.getElementById('status');
+  var startAt = Date.now();
+  var player = null;
+  var stateCode = -1;
+  var stateName = '未開始';
+  var lastError = '-';
+  var skipCount = 0;
+  var mutedRetry = false;
+
+  var STATE_NAMES = {
+    '-1': '未開始', '0': '終了', '1': '再生中',
+    '2': '一時停止', '3': 'バッファリング', '5': 'キュー済み'
+  };
+
+  function renderStatus() {
+    var sec = Math.floor((Date.now() - startAt) / 1000);
+    statusEl.textContent =
+      '状態: ' + stateName +
+      ' / エラー: ' + lastError +
+      ' / 経過: ' + sec + '秒' +
+      ' / list: ' + (listId ? 'あり' : 'なし');
+  }
+  setInterval(renderStatus, 500);
+  renderStatus();
+
+  function bridge(name, arg) {
+    try {
+      if (window.Android && typeof window.Android[name] === 'function') {
+        window.Android[name](arg);
+      }
+    } catch (e) { /* アプリ側ブリッジが無ければ無視 */ }
+  }
+
+  function isPlaying() {
+    if (!player || typeof player.getPlayerState !== 'function') return false;
+    var s = player.getPlayerState();
+    return s === 1 || s === 3; // 再生中 or バッファリング
+  }
+
+  function tryPlay() {
+    try { player.playVideo(); } catch (e) {}
+  }
+
+  // 自動再生リトライ: 2/4/6秒に playVideo 再試行、8秒で mute して再生、10秒で unMute
+  function scheduleRetries() {
+    [2000, 4000, 6000].forEach(function (ms) {
+      setTimeout(function () { if (!isPlaying()) tryPlay(); }, ms);
+    });
+    setTimeout(function () {
+      if (!isPlaying() && player) {
+        try { player.mute(); mutedRetry = true; player.playVideo(); } catch (e) {}
+      }
+    }, 8000);
+    setTimeout(function () {
+      if (mutedRetry && player) {
+        try { player.unMute(); } catch (e) {}
+        mutedRetry = false;
+      }
+    }, 10000);
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    if (!listId) {
+      stateName = 'listパラメータなし';
+      renderStatus();
+      return;
+    }
+    player = new YT.Player('player', {
+      width: '100%',
+      height: '100%',
+      playerVars: { autoplay: 1, playsinline: 1, rel: 0, origin: ORIGIN },
+      events: {
+        onReady: function () {
+          player.loadPlaylist({ list: listId, listType: 'playlist', index: 0 });
+          try { player.setShuffle(true); } catch (e) {}
+          tryPlay();
+          scheduleRetries();
+        },
+        onStateChange: function (e) {
+          stateCode = e.data;
+          stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
+          if (e.data === 1) {
+            skipCount = 0; // 再生できたら連続エラー数えをリセット
+            var title = '';
+            try { title = player.getVideoData().title || ''; } catch (err) {}
+            bridge('onTitle', title);
+          }
+          bridge('onState', e.data);
+          renderStatus();
+        },
+        onError: function (e) {
+          lastError = String(e.data);
+          bridge('onError', e.data);
+          // 動画単位のエラーは次の動画へ。連続10回で停止（無限ループ防止）。
+          skipCount++;
+          if (skipCount <= 10) {
+            stateName = 'エラー→次の動画へ(' + skipCount + '/10)';
+            try { player.nextVideo(); } catch (err) {}
+          } else {
+            stateName = '連続エラーのため停止';
+          }
+          renderStatus();
+        }
+      }
+    });
+  };
+
+  // アプリ側の操作ボタンから呼ばれる関数
+  window.nextTrack = function () { if (player) try { player.nextVideo(); } catch (e) {} };
+  window.prevTrack = function () { if (player) try { player.previousVideo(); } catch (e) {} };
+  window.togglePlay = function () {
+    if (!player) return;
+    try {
+      if (player.getPlayerState() === 1) player.pauseVideo();
+      else player.playVideo();
+    } catch (e) {}
+  };
+})();
+</script>
+</body>
+</html>
