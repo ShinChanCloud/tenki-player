@@ -26,6 +26,7 @@
 (function () {
   var ORIGIN = 'https://shinchancloud.github.io';
   var listId = new URLSearchParams(location.search).get('list');
+  var videoId = new URLSearchParams(location.search).get('v');
   var statusEl = document.getElementById('status');
   var startAt = Date.now();
   var player = null;
@@ -59,7 +60,9 @@
       '状態: ' + stateName +
       ' / エラー: ' + errorLabel() +
       ' / 経過: ' + sec + '秒' +
-      ' / list: ' + (listId ? listId.slice(0, 12) : 'なし') +
+      (videoId
+        ? ' / v: ' + videoId.slice(0, 12)
+        : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
       ' / 方式: ' + loadMode;
   }
   setInterval(renderStatus, 500);
@@ -84,6 +87,7 @@
   }
 
   function applyShuffle() {
+    if (videoId) return; // 単体モードではシャッフルなし
     try { player.setShuffle(true); } catch (e) {}
   }
 
@@ -108,6 +112,8 @@
   function onPlayerError(e) {
     lastError = String(e.data);
     bridge('onError', e.data);
+    // 単体モードでは次の動画へのスキップも代替方式リトライもしない
+    if (videoId) { renderStatus(); return; }
     // 再生が始まる前にエラー2（パラメータ不正）が出たら、loadPlaylist 方式の
     // 指定が合っていない可能性があるため、プレイリストを playerVars で
     // 指定する代替方式でプレイヤーを作り直して一度だけ再試行する。
@@ -149,7 +155,7 @@
   // useVarsList=false: onReady で loadPlaylist({listType:'playlist', list, index:0})
   // useVarsList=true : プレイリストを playerVars で指定（代替方式、origin 指定なし）
   function createPlayer(useVarsList) {
-    loadMode = useVarsList ? 'playerVars' : 'loadPlaylist';
+    loadMode = videoId ? 'loadVideoById' : (useVarsList ? 'playerVars' : 'loadPlaylist');
     var wrap = document.getElementById('wrap');
     wrap.innerHTML = '<div id="player"></div>';
     var vars = { autoplay: 1, playsinline: 1, rel: 0 };
@@ -165,7 +171,9 @@
       playerVars: vars,
       events: {
         onReady: function () {
-          if (!useVarsList) {
+          if (videoId) {
+            player.loadVideoById(videoId);
+          } else if (!useVarsList) {
             player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
           }
           applyShuffle();
@@ -179,8 +187,8 @@
   }
 
   window.onYouTubeIframeAPIReady = function () {
-    if (!listId) {
-      stateName = 'listパラメータなし';
+    if (!videoId && !listId) {
+      stateName = 'パラメータなし';
       renderStatus();
       return;
     }
