@@ -32,13 +32,23 @@
     ? idsParam.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; })
     : [];
   var idsMode = idsArray.length > 0; // 動画ID配列モード（?ids=id1,id2,...）
+  var plName = new URLSearchParams(location.search).get('pl');
+  // plモード（?pl=kpop）: 同じディレクトリの <名前>.json を fetch し、
+  // 得た動画ID配列を idsモードと同じ自前キューで再生する。
+  // 名前は英数字・ハイフン・アンダースコアのみ許可（パストラバーサル防止）。
+  var plValid = plName !== null && /^[A-Za-z0-9_-]+$/.test(plName);
+  var plMode = plValid;
+  var queueMode = idsMode || plMode; // 自前キュー方式（loadVideoById 連続再生）かどうか
   // idsモードは loadPlaylist を使わず、シャッフル済みキューを loadVideoById で
   // 1曲ずつ再生する自前キュー方式（loadVideoById は単体モードで安定動作を確認済み）
   var queue = idsArray.slice();
-  for (var qi = queue.length - 1; qi > 0; qi--) {
-    var qj = Math.floor(Math.random() * (qi + 1));
-    var qt = queue[qi]; queue[qi] = queue[qj]; queue[qj] = qt;
+  function shuffleQueue() {
+    for (var qi = queue.length - 1; qi > 0; qi--) {
+      var qj = Math.floor(Math.random() * (qi + 1));
+      var qt = queue[qi]; queue[qi] = queue[qj]; queue[qj] = qt;
+    }
   }
+  shuffleQueue();
   var queueIndex = 0; // キュー内の現在位置（0始まり）
   var statusEl = document.getElementById('status');
   var startAt = Date.now();
@@ -50,6 +60,7 @@
   var mutedRetry = false;
   var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
   var fallbackTried = false; // 代替方式（playerVars指定）での作り直し済みか
+  var playerReady = false;   // プレイヤーの onReady が来たか（plモードの fetch 完了との待ち合わせ用）
   var loadMode = 'loadPlaylist';
 
   var STATE_NAMES = {
@@ -60,6 +71,31 @@
     '2': 'パラメータ不正', '5': 'プレイヤーエラー',
     '100': '動画が見つからない', '101': '埋め込み禁止', '150': '埋め込み禁止'
   };
+
+  // plモード: IDリスト JSON の取得を開始する（IFrame API の読込と並行）。
+  // 取得できたらシャッフルしてキューにセットし、プレイヤー準備済みなら即再生。
+  // まだなら onReady 側で再生が始まる。
+  if (plMode) {
+    stateName = 'プレイリスト読込中';
+    fetch(plName + '.json')
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (arr) {
+        if (!Array.isArray(arr)) throw new Error('JSON形式不正');
+        queue = arr.filter(function (s) { return typeof s === 'string' && s.length > 0; });
+        shuffleQueue();
+        queueIndex = 0;
+        stateName = 'プレイリスト読込完了';
+        renderStatus();
+        if (playerReady) playCurrent();
+      })
+      .catch(function (e) {
+        stateName = 'プレイリスト取得失敗';
+        renderStatus();
+      });
+  }
 
   function errorLabel() {
     if (lastError === '-') return '-';
@@ -75,10 +111,13 @@
       ' / 経過: ' + sec + '秒' +
       (videoId
         ? ' / v: ' + videoId.slice(0, 12)
-        : idsMode
-          ? ' / ids: ' + queue.length + '件 / 現在 ' + (queueIndex + 1) + '/' + queue.length +
+        : plMode
+          ? ' / pl: ' + plName + ' ' + queue.length + '件 / 現在 ' + (queueIndex + 1) + '/' + queue.length +
             '曲目 / ' + (queue[queueIndex] ? queue[queueIndex].slice(0, 12) : '-')
-          : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
+          : idsMode
+            ? ' / ids: ' + queue.length + '件 / 現在 ' + (queueIndex + 1) + '/' + queue.length +
+              '曲目 / ' + (queue[queueIndex] ? queue[queueIndex].slice(0, 12) : '-')
+            : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
       ' / 方式: ' + loadMode;
   }
   setInterval(renderStatus, 500);
@@ -103,7 +142,7 @@
   }
 
   function applyShuffle() {
-    if (videoId || idsMode) return; // 単体モード・idsモード（自前シャッフル済み）では呼ばない
+    if (videoId || queueMode) return; // 単体モード・キュー方式（自前シャッフル済み）では呼ばない
     try { player.setShuffle(true); } catch (e) {}
   }
 
@@ -148,7 +187,7 @@
     // 再生が始まる前にエラー2（パラメータ不正）が出たら、loadPlaylist 方式の
     // 指定が合っていない可能性があるため、プレイリストを playerVars で
     // 指定する代替方式でプレイヤーを作り直して一度だけ再試行する。
-    if (e.data === 2 && !everStarted && !fallbackTried && !idsMode) {
+    if (e.data === 2 && !everStarted && !fallbackTried && !queueMode) {
       fallbackTried = true;
       stateName = '代替方式で再試行中';
       renderStatus();
@@ -159,7 +198,7 @@
     skipCount++;
     if (skipCount <= 10) {
       stateName = 'エラー→次の動画へ(' + skipCount + '/10)';
-      if (idsMode) {
+      if (queueMode) {
         advanceQueue();
         playCurrent();
       } else {
@@ -184,8 +223,8 @@
       try { title = player.getVideoData().title || ''; } catch (err) {}
       bridge('onTitle', title);
     }
-    if (e.data === 0 && idsMode) {
-      // idsモード: 曲が終わったら自前キューで次の曲へ（末尾なら先頭へループ）
+    if (e.data === 0 && queueMode) {
+      // キュー方式: 曲が終わったら自前キューで次の曲へ（末尾なら先頭へループ）
       advanceQueue();
       playCurrent();
     }
@@ -195,10 +234,10 @@
 
   // useVarsList=false: onReady で loadPlaylist({listType:'playlist', list, index:0})
   // useVarsList=true : プレイリストを playerVars で指定（代替方式、origin 指定なし）
-  // idsMode          : loadPlaylist は使わず、自前キューを loadVideoById で順に再生
+  // queueMode        : loadPlaylist は使わず、自前キューを loadVideoById で順に再生
   function createPlayer(useVarsList) {
     loadMode = videoId ? 'loadVideoById'
-      : idsMode ? 'キュー方式'
+      : queueMode ? 'キュー方式'
       : (useVarsList ? 'playerVars' : 'loadPlaylist');
     var wrap = document.getElementById('wrap');
     wrap.innerHTML = '<div id="player"></div>';
@@ -215,13 +254,16 @@
       playerVars: vars,
       events: {
         onReady: function () {
+          playerReady = true;
           if (videoId) {
             player.loadVideoById(videoId);
             applyShuffle();
             tryPlay();
             scheduleRetries();
-          } else if (idsMode) {
-            playCurrent(); // 自前キューの先頭曲から再生（リトライ込み）
+          } else if (queueMode) {
+            // 自前キューの先頭曲から再生（リトライ込み）。
+            // plモードで fetch 未完了の場合は、取得完了時に playCurrent が呼ばれる。
+            if (queue.length > 0) playCurrent();
           } else {
             if (!useVarsList) {
               player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
@@ -238,8 +280,8 @@
   }
 
   window.onYouTubeIframeAPIReady = function () {
-    if (!videoId && !listId && !idsMode) {
-      stateName = 'パラメータなし';
+    if (!videoId && !listId && !queueMode) {
+      stateName = plName ? 'pl名が不正です' : 'パラメータなし';
       renderStatus();
       return;
     }
@@ -249,12 +291,12 @@
   // アプリ側の操作ボタンから呼ばれる関数
   window.nextTrack = function () {
     if (!player) return;
-    if (idsMode) { advanceQueue(); skipCount = 0; playCurrent(); return; }
+    if (queueMode) { advanceQueue(); skipCount = 0; playCurrent(); return; }
     try { player.nextVideo(); } catch (e) {}
   };
   window.prevTrack = function () {
     if (!player) return;
-    if (idsMode) {
+    if (queueMode) {
       queueIndex = (queueIndex - 1 + queue.length) % queue.length;
       skipCount = 0;
       playCurrent();
