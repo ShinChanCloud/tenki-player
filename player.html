@@ -27,6 +27,11 @@
   var ORIGIN = 'https://shinchancloud.github.io';
   var listId = new URLSearchParams(location.search).get('list');
   var videoId = new URLSearchParams(location.search).get('v');
+  var idsParam = new URLSearchParams(location.search).get('ids');
+  var idsArray = idsParam
+    ? idsParam.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; })
+    : [];
+  var idsMode = idsArray.length > 0; // 動画ID配列モード（?ids=id1,id2,...）
   var statusEl = document.getElementById('status');
   var startAt = Date.now();
   var player = null;
@@ -62,7 +67,9 @@
       ' / 経過: ' + sec + '秒' +
       (videoId
         ? ' / v: ' + videoId.slice(0, 12)
-        : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
+        : idsMode
+          ? ' / ids: ' + idsArray.length + '件 先頭' + idsArray[0].slice(0, 12)
+          : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
       ' / 方式: ' + loadMode;
   }
   setInterval(renderStatus, 500);
@@ -117,7 +124,7 @@
     // 再生が始まる前にエラー2（パラメータ不正）が出たら、loadPlaylist 方式の
     // 指定が合っていない可能性があるため、プレイリストを playerVars で
     // 指定する代替方式でプレイヤーを作り直して一度だけ再試行する。
-    if (e.data === 2 && !everStarted && !fallbackTried) {
+    if (e.data === 2 && !everStarted && !fallbackTried && !idsMode) {
       fallbackTried = true;
       stateName = '代替方式で再試行中';
       renderStatus();
@@ -154,8 +161,11 @@
 
   // useVarsList=false: onReady で loadPlaylist({listType:'playlist', list, index:0})
   // useVarsList=true : プレイリストを playerVars で指定（代替方式、origin 指定なし）
+  // idsMode          : onReady で loadPlaylist([id1, id2, ...])（配列形式）
   function createPlayer(useVarsList) {
-    loadMode = videoId ? 'loadVideoById' : (useVarsList ? 'playerVars' : 'loadPlaylist');
+    loadMode = videoId ? 'loadVideoById'
+      : idsMode ? 'loadPlaylist(配列)'
+      : (useVarsList ? 'playerVars' : 'loadPlaylist');
     var wrap = document.getElementById('wrap');
     wrap.innerHTML = '<div id="player"></div>';
     var vars = { autoplay: 1, playsinline: 1, rel: 0 };
@@ -173,6 +183,8 @@
         onReady: function () {
           if (videoId) {
             player.loadVideoById(videoId);
+          } else if (idsMode) {
+            player.loadPlaylist(idsArray);
           } else if (!useVarsList) {
             player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
           }
@@ -187,7 +199,7 @@
   }
 
   window.onYouTubeIframeAPIReady = function () {
-    if (!videoId && !listId) {
+    if (!videoId && !listId && !idsMode) {
       stateName = 'パラメータなし';
       renderStatus();
       return;
