@@ -58,6 +58,7 @@
   var lastError = '-';
   var skipCount = 0;
   var mutedRetry = false;
+  var userPaused = false;    // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）
   var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
   var fallbackTried = false; // 代替方式（playerVars指定）での作り直し済みか
   var playerReady = false;   // プレイヤーの onReady が来たか（plモードの fetch 完了との待ち合わせ用）
@@ -150,6 +151,7 @@
   // 自動再生リトライをこの曲の開始時点から適用する
   function playCurrent() {
     if (!player || queue.length === 0) return;
+    userPaused = false; // 新しい曲の再生開始はユーザーの停止指示を解除する
     try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
     tryPlay();
     scheduleRetries();
@@ -162,12 +164,15 @@
   }
 
   // 自動再生リトライ: 2/4/6秒に playVideo 再試行、8秒で mute して再生、10秒で unMute
+  // ただしユーザーが明示的に一時停止した場合は絶対に再開しない（2026-12-05修正:
+  // 曲の開始直後にタップで止めても、このリトライが再生を再開してしまい
+  // 「タップしても止まらない」ように見えた）
   function scheduleRetries() {
     [2000, 4000, 6000].forEach(function (ms) {
-      setTimeout(function () { if (!isPlaying()) tryPlay(); }, ms);
+      setTimeout(function () { if (!userPaused && !isPlaying()) tryPlay(); }, ms);
     });
     setTimeout(function () {
-      if (!isPlaying() && player) {
+      if (!userPaused && !isPlaying() && player) {
         try { player.mute(); mutedRetry = true; player.playVideo(); } catch (e) {}
       }
     }, 8000);
@@ -213,6 +218,11 @@
   function onPlayerStateChange(e) {
     stateCode = e.data;
     stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
+    // 一時停止(2)はユーザー操作（動画タップ／アプリのボタン）でしか発生しない
+    // （pauseVideo を呼ぶのは togglePlay だけ）ので、停止指示として記録する。
+    // 再生(1)に戻ったら解除する。
+    if (e.data === 2) userPaused = true;
+    if (e.data === 1) userPaused = false;
     if (e.data === 5 || e.data === 3 || e.data === 1) {
       everStarted = true;
       applyShuffle(); // 読み込み直後の setShuffle が早すぎた場合の保険
@@ -307,8 +317,8 @@
   window.togglePlay = function () {
     if (!player) return;
     try {
-      if (player.getPlayerState() === 1) player.pauseVideo();
-      else player.playVideo();
+      if (player.getPlayerState() === 1) { userPaused = true; player.pauseVideo(); }
+      else { userPaused = false; player.playVideo(); }
     } catch (e) {}
   };
 })();
