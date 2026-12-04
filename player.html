@@ -32,6 +32,14 @@
     ? idsParam.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; })
     : [];
   var idsMode = idsArray.length > 0; // 動画ID配列モード（?ids=id1,id2,...）
+  // idsモードは loadPlaylist を使わず、シャッフル済みキューを loadVideoById で
+  // 1曲ずつ再生する自前キュー方式（loadVideoById は単体モードで安定動作を確認済み）
+  var queue = idsArray.slice();
+  for (var qi = queue.length - 1; qi > 0; qi--) {
+    var qj = Math.floor(Math.random() * (qi + 1));
+    var qt = queue[qi]; queue[qi] = queue[qj]; queue[qj] = qt;
+  }
+  var queueIndex = 0; // キュー内の現在位置（0始まり）
   var statusEl = document.getElementById('status');
   var startAt = Date.now();
   var player = null;
@@ -68,7 +76,8 @@
       (videoId
         ? ' / v: ' + videoId.slice(0, 12)
         : idsMode
-          ? ' / ids: ' + idsArray.length + '件 先頭' + idsArray[0].slice(0, 12)
+          ? ' / ids: ' + queue.length + '件 / 現在 ' + (queueIndex + 1) + '/' + queue.length +
+            '曲目 / ' + (queue[queueIndex] ? queue[queueIndex].slice(0, 12) : '-')
           : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
       ' / 方式: ' + loadMode;
   }
@@ -94,8 +103,23 @@
   }
 
   function applyShuffle() {
-    if (videoId) return; // 単体モードではシャッフルなし
+    if (videoId || idsMode) return; // 単体モード・idsモード（自前シャッフル済み）では呼ばない
     try { player.setShuffle(true); } catch (e) {}
+  }
+
+  // idsモード: キューの現在位置の曲を loadVideoById で再生し、
+  // 自動再生リトライをこの曲の開始時点から適用する
+  function playCurrent() {
+    if (!player || queue.length === 0) return;
+    try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
+    tryPlay();
+    scheduleRetries();
+    renderStatus();
+  }
+
+  // idsモード: 次の曲へ進む（最後まで行ったら先頭に戻ってループ）
+  function advanceQueue() {
+    queueIndex = (queueIndex + 1) % queue.length;
   }
 
   // 自動再生リトライ: 2/4/6秒に playVideo 再試行、8秒で mute して再生、10秒で unMute
@@ -135,7 +159,12 @@
     skipCount++;
     if (skipCount <= 10) {
       stateName = 'エラー→次の動画へ(' + skipCount + '/10)';
-      try { player.nextVideo(); } catch (err) {}
+      if (idsMode) {
+        advanceQueue();
+        playCurrent();
+      } else {
+        try { player.nextVideo(); } catch (err) {}
+      }
     } else {
       stateName = '連続エラーのため停止';
     }
@@ -155,16 +184,21 @@
       try { title = player.getVideoData().title || ''; } catch (err) {}
       bridge('onTitle', title);
     }
+    if (e.data === 0 && idsMode) {
+      // idsモード: 曲が終わったら自前キューで次の曲へ（末尾なら先頭へループ）
+      advanceQueue();
+      playCurrent();
+    }
     bridge('onState', e.data);
     renderStatus();
   }
 
   // useVarsList=false: onReady で loadPlaylist({listType:'playlist', list, index:0})
   // useVarsList=true : プレイリストを playerVars で指定（代替方式、origin 指定なし）
-  // idsMode          : onReady で loadPlaylist([id1, id2, ...])（配列形式）
+  // idsMode          : loadPlaylist は使わず、自前キューを loadVideoById で順に再生
   function createPlayer(useVarsList) {
     loadMode = videoId ? 'loadVideoById'
-      : idsMode ? 'loadPlaylist(配列)'
+      : idsMode ? 'キュー方式'
       : (useVarsList ? 'playerVars' : 'loadPlaylist');
     var wrap = document.getElementById('wrap');
     wrap.innerHTML = '<div id="player"></div>';
@@ -183,14 +217,19 @@
         onReady: function () {
           if (videoId) {
             player.loadVideoById(videoId);
+            applyShuffle();
+            tryPlay();
+            scheduleRetries();
           } else if (idsMode) {
-            player.loadPlaylist(idsArray);
-          } else if (!useVarsList) {
-            player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
+            playCurrent(); // 自前キューの先頭曲から再生（リトライ込み）
+          } else {
+            if (!useVarsList) {
+              player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
+            }
+            applyShuffle();
+            tryPlay();
+            scheduleRetries();
           }
-          applyShuffle();
-          tryPlay();
-          scheduleRetries();
         },
         onStateChange: onPlayerStateChange,
         onError: onPlayerError
@@ -208,8 +247,21 @@
   };
 
   // アプリ側の操作ボタンから呼ばれる関数
-  window.nextTrack = function () { if (player) try { player.nextVideo(); } catch (e) {} };
-  window.prevTrack = function () { if (player) try { player.previousVideo(); } catch (e) {} };
+  window.nextTrack = function () {
+    if (!player) return;
+    if (idsMode) { advanceQueue(); skipCount = 0; playCurrent(); return; }
+    try { player.nextVideo(); } catch (e) {}
+  };
+  window.prevTrack = function () {
+    if (!player) return;
+    if (idsMode) {
+      queueIndex = (queueIndex - 1 + queue.length) % queue.length;
+      skipCount = 0;
+      playCurrent();
+      return;
+    }
+    try { player.previousVideo(); } catch (e) {}
+  };
   window.togglePlay = function () {
     if (!player) return;
     try {
