@@ -59,7 +59,6 @@
   var skipCount = 0;
   var mutedRetry = false;
   var userPaused = false;    // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）
-  var trackPlayed = false;   // 現在の曲が一度でも再生状態(1)になったか（起動直後の一時停止と区別する）
   var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
   var fallbackTried = false; // 代替方式（playerVars指定）での作り直し済みか
   var playerReady = false;   // プレイヤーの onReady が来たか（plモードの fetch 完了との待ち合わせ用）
@@ -133,6 +132,11 @@
     } catch (e) { /* アプリ側ブリッジが無ければ無視 */ }
   }
 
+  function currentTimeSafe() {
+    if (!player || typeof player.getCurrentTime !== 'function') return 0;
+    try { return player.getCurrentTime() || 0; } catch (e) { return 0; }
+  }
+
   function isPlaying() {
     if (!player || typeof player.getPlayerState !== 'function') return false;
     var s = player.getPlayerState();
@@ -153,7 +157,6 @@
   function playCurrent() {
     if (!player || queue.length === 0) return;
     userPaused = false; // 新しい曲の再生開始はユーザーの停止指示を解除する
-    trackPlayed = false;
     try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
     tryPlay();
     scheduleRetries();
@@ -220,12 +223,14 @@
   function onPlayerStateChange(e) {
     stateCode = e.data;
     stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
-    // 一時停止(2)をユーザーの停止指示として記録する。ただし、その曲がまだ
-    // 一度も再生状態(1)になっていない段階での一時停止は、自動再生がブロック
-    // されて冒頭で止まっているだけのことがある（実測: 位置0:01で固まる）。
-    // その場合はリトライによる救済が必要なので、停止指示とはみなさない。
-    if (e.data === 1) { trackPlayed = true; userPaused = false; }
-    if (e.data === 2 && trackPlayed) userPaused = true;
+    // 一時停止(2)をユーザーの停止指示として記録する。ただし再生位置が
+    // 3秒未満での一時停止は、自動再生ポリシーにより冒頭で止められただけの
+    // ことがある（実測: 再生中→位置0:01で一時停止になり固まる）。
+    // その場合はミュート再生リトライによる救済が必要なので、停止指示とは
+    // みなさない。アプリのコントローラーボタン（togglePlay）は位置に
+    // かかわらず常に停止指示として扱う。
+    if (e.data === 1) userPaused = false;
+    if (e.data === 2 && currentTimeSafe() >= 3) userPaused = true;
     if (e.data === 5 || e.data === 3 || e.data === 1) {
       everStarted = true;
       applyShuffle(); // 読み込み直後の setShuffle が早すぎた場合の保険
