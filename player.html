@@ -7,21 +7,49 @@
 <title>トロ天気 プレイヤー</title>
 <style>
   html, body { margin:0; padding:0; background:#000; height:100%; overflow:hidden; }
-  #wrap { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
-  /* 16:9 を保ちながら画面いっぱいにセンタリング */
-  #player { width:100vw; height:56.25vw; max-width:177.78vh; max-height:100vh; }
+  #page { position:absolute; inset:0; display:flex; flex-direction:column; background:#000; }
+  /* 動画エリア: 幅いっぱいの 16:9。パネル表示中は幅を絞って一覧の場所を空ける */
+  #wrap { position:relative; width:100%; aspect-ratio:16/9; flex:none; background:#000; }
+  body.panel-open #wrap { width:62%; margin:0 auto; }
+  #player { position:absolute; inset:0; }
+  #player iframe { width:100% !important; height:100% !important; }
   #status {
-    position:absolute; left:0; right:0; bottom:0;
+    position:absolute; left:0; right:0; bottom:0; z-index:5;
     color:#bdbdbd; background:rgba(0,0,0,0.55);
     font:12px/1.6 monospace; padding:2px 8px;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
+  /* プレイリストパネル（v1.5.5） */
+  #panel { display:none; flex:1; min-height:0; flex-direction:column;
+    background:#111; color:#eee; font-family:sans-serif; }
+  #panel.open { display:flex; }
+  #panel-head { display:flex; align-items:center; justify-content:space-between;
+    padding:8px 12px; border-bottom:1px solid #333; flex:none; }
+  #panel-title { font-size:15px; font-weight:bold; }
+  #panel-close { background:#333; color:#fff; border:1px solid #555;
+    border-radius:6px; font-size:14px; padding:6px 14px; }
+  #plist { overflow-y:auto; flex:1; -webkit-overflow-scrolling:touch; }
+  .prow { display:flex; align-items:center; gap:10px; padding:6px 10px;
+    border-bottom:1px solid #222; cursor:pointer; }
+  .prow.cur { background:#1e3a5f; }
+  .prow .num { color:#999; font-size:12px; width:3.4em; text-align:right; flex:none; }
+  .prow img { width:80px; height:45px; object-fit:cover; flex:none; background:#222; }
+  .prow .ttl { font-size:13px; line-height:1.35; }
+  .prow .badge { color:#8ab4f8; font-size:11px; flex:none; }
 </style>
 <script src="https://www.youtube.com/iframe_api"></script>
 </head>
 <body>
-<div id="wrap"><div id="player"></div></div>
-<div id="status">初期化中…</div>
+<div id="page">
+  <div id="wrap"><div id="player"></div><div id="status">初期化中…</div></div>
+  <div id="panel">
+    <div id="panel-head">
+      <span id="panel-title">プレイリスト</span>
+      <button id="panel-close" type="button">✕ 閉じる</button>
+    </div>
+    <div id="plist"></div>
+  </div>
+</div>
 <script>
 (function () {
   var ORIGIN = 'https://shinchancloud.github.io';
@@ -92,6 +120,7 @@
         queueIndex = 0;
         stateName = 'プレイリスト読込完了';
         renderStatus();
+        if (panelOpen) renderPlaylist();
         if (playerReady) playCurrent();
       })
       .catch(function (e) {
@@ -99,6 +128,128 @@
         renderStatus();
       });
   }
+
+  // ---- プレイリストパネル（v1.5.5） ----
+  // 再生中カテゴリのキュー（シャッフル後の再生順）をサムネイル＋タイトルで
+  // 一覧表示し、タップでその曲へジャンプする。タイトルは <pl名>-meta.json
+  // （[{"id","title"}]）から引く。無ければ動画IDを表示する。
+  var PL_TITLES = { kpop: 'K-POP', yogaku: '洋楽', ryouri: '料理' };
+  var metaById = {};
+  var metaLoadedFor = null;
+  var panelOpen = false;
+
+  function loadMeta() {
+    if (!plMode || metaLoadedFor === plName) return;
+    metaLoadedFor = plName; // 失敗時も再試行しない（タイトル無し表示で継続）
+    fetch(plName + '-meta.json')
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (arr) {
+        if (!Array.isArray(arr)) return;
+        arr.forEach(function (m) {
+          if (m && m.id) metaById[m.id] = m.title || '';
+        });
+        if (panelOpen) renderPlaylist();
+      })
+      .catch(function (e) { /* メタが無くても一覧はID表示で動く */ });
+  }
+  if (plMode) loadMeta();
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function renderPlaylist() {
+    var list = document.getElementById('plist');
+    var titleEl = document.getElementById('panel-title');
+    var name = plMode ? (PL_TITLES[plName] || plName) : 'プレイリスト';
+    titleEl.textContent = name + '（' + queue.length + '曲）';
+    var html = '';
+    for (var i = 0; i < queue.length; i++) {
+      var id = queue[i];
+      var t = metaById[id] || id;
+      html += '<div class="prow' + (i === queueIndex ? ' cur' : '') + '" data-idx="' + i + '">'
+        + '<span class="num">' + (i + 1) + '</span>'
+        + '<img loading="lazy" src="https://i.ytimg.com/vi/' + id + '/mqdefault.jpg" alt="">'
+        + '<span class="ttl">' + escapeHtml(t) + '</span>'
+        + (i === queueIndex ? '<span class="badge">再生中</span>' : '')
+        + '</div>';
+    }
+    list.innerHTML = html;
+    var rows = list.children;
+    for (var j = 0; j < rows.length; j++) {
+      rows[j].addEventListener('click', function () {
+        jumpTo(parseInt(this.getAttribute('data-idx'), 10));
+      });
+    }
+    scrollPlaylistToCurrent();
+  }
+
+  function scrollPlaylistToCurrent() {
+    var list = document.getElementById('plist');
+    var cur = list.querySelector('.prow.cur');
+    if (cur) {
+      list.scrollTop = Math.max(0, cur.offsetTop - list.clientHeight / 2 + 30);
+    }
+  }
+
+  // ハイライトだけを現在の曲へ追随させる（一覧の再描画はしない）
+  function updatePlaylistHighlight() {
+    if (!panelOpen) return;
+    var rows = document.getElementById('plist').children;
+    for (var i = 0; i < rows.length; i++) {
+      var isCur = i === queueIndex;
+      rows[i].className = 'prow' + (isCur ? ' cur' : '');
+      var b = rows[i].querySelector('.badge');
+      if (isCur && !b) {
+        var s = document.createElement('span');
+        s.className = 'badge';
+        s.textContent = '再生中';
+        rows[i].appendChild(s);
+      } else if (!isCur && b) {
+        b.remove();
+      }
+    }
+    scrollPlaylistToCurrent();
+  }
+
+  function jumpTo(idx) {
+    if (idx < 0 || idx >= queue.length) return;
+    queueIndex = idx;
+    skipCount = 0;
+    playCurrent();
+  }
+
+  // アプリの「リスト」ボタンから呼ばれる。開く時は一覧を描画して
+  // 再生中の行が見える位置までスクロールする。
+  window.togglePlaylist = function (open) {
+    panelOpen = !!open;
+    var p = document.getElementById('panel');
+    if (panelOpen) {
+      renderPlaylist();
+      p.className = 'open';
+      document.body.classList.add('panel-open');
+    } else {
+      p.className = '';
+      document.body.classList.remove('panel-open');
+    }
+  };
+
+  // パネル内の「閉じる」: ネイティブ側のブリッジがあればそちらへ
+  // （WebView の高さも戻してもらう）。無ければページ側だけで隠す。
+  document.getElementById('panel-close').addEventListener('click', function () {
+    try {
+      if (window.ToroBridge && typeof window.ToroBridge.closePlaylist === 'function') {
+        window.ToroBridge.closePlaylist();
+        return;
+      }
+    } catch (e) { /* ブリッジ呼び出し失敗時は自前で隠す */ }
+    window.togglePlaylist(false);
+  });
 
   function errorLabel() {
     if (lastError === '-') return '-';
@@ -165,6 +316,7 @@
     tryPlay();
     scheduleRetries();
     renderStatus();
+    updatePlaylistHighlight();
   }
 
   // idsモード: 次の曲へ進む（最後まで行ったら先頭に戻ってループ）
@@ -245,6 +397,7 @@
     }
     if (e.data === 1) {
       skipCount = 0; // 再生できたら連続エラー数えをリセット
+      updatePlaylistHighlight(); // パネル表示中はハイライトを現在の曲へ追随
       var title = '';
       try { title = player.getVideoData().title || ''; } catch (err) {}
       bridge('onTitle', title);
@@ -266,7 +419,13 @@
       : queueMode ? 'キュー方式'
       : (useVarsList ? 'playerVars' : 'loadPlaylist');
     var wrap = document.getElementById('wrap');
-    wrap.innerHTML = '<div id="player"></div>';
+    // #status は #wrap 内に残す（消すと診断表示が消えるため、退避して戻す）
+    var st = document.getElementById('status');
+    wrap.innerHTML = '';
+    var pd = document.createElement('div');
+    pd.id = 'player';
+    wrap.appendChild(pd);
+    if (st) wrap.appendChild(st);
     var vars = { autoplay: 1, playsinline: 1, rel: 0 };
     if (useVarsList) {
       vars.listType = 'playlist';
