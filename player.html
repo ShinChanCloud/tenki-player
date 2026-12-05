@@ -86,7 +86,8 @@
   var lastError = '-';
   var skipCount = 0;
   var mutedRetry = false;
-  var userPaused = false;    // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）
+  var userPaused = readInitialPaused(); // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）。v1.5.6: 起動時はネイティブ側の保存値で初期化
+  var startPaused = userPaused; // v1.5.6: 起動時に一時停止が保存されていたら、最初の曲はキューだけして再生しない
   var kickCount = 0;         // 現在の曲での自動再キック回数（上限あり）
   var trackProgressed = false; // 現在の曲の再生位置が3秒を超えたか（超えたら再キックしない）
   var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
@@ -287,6 +288,30 @@
     } catch (e) { /* アプリ側ブリッジが無ければ無視 */ }
   }
 
+  // v1.5.6: 一時停止の意思をネイティブ側（SharedPreferences）に永続化する。
+  // クッキー監視がアプリを force-stop＋再起動するたびにページが再読込され、
+  // userPaused がリセットされて勝手に再生が再開してしまう問題への対策。
+  function readInitialPaused() {
+    try {
+      if (window.ToroBridge && typeof window.ToroBridge.getPaused === 'function') {
+        return !!window.ToroBridge.getPaused();
+      }
+    } catch (e) { /* ブリッジが無ければ従来通り false（自動再生） */ }
+    return false;
+  }
+
+  // userPaused の変更は必ずこの関数経由にする（変更のたびに永続化する）。
+  function setUserPaused(v) {
+    v = !!v;
+    if (userPaused === v) return;
+    userPaused = v;
+    try {
+      if (window.ToroBridge && typeof window.ToroBridge.setPaused === 'function') {
+        window.ToroBridge.setPaused(v);
+      }
+    } catch (e) { /* 永続化に失敗してもページ内の動作は続ける */ }
+  }
+
   function currentTimeSafe() {
     if (!player || typeof player.getCurrentTime !== 'function') return 0;
     try { return player.getCurrentTime() || 0; } catch (e) { return 0; }
@@ -311,7 +336,17 @@
   // 自動再生リトライをこの曲の開始時点から適用する
   function playCurrent() {
     if (!player || queue.length === 0) return;
-    userPaused = false; // 新しい曲の再生開始はユーザーの停止指示を解除する
+    if (startPaused) {
+      // v1.5.6: 起動時に一時停止が保存されていたら、最初の曲はキューに
+      // セットするだけで再生を始めない（止めたままにする）。以降の
+      // playCurrent（次へ・リストのタップ等）は通常通り再生する。
+      startPaused = false;
+      try { player.cueVideoById(queue[queueIndex]); } catch (e) {}
+      renderStatus();
+      updatePlaylistHighlight();
+      return;
+    }
+    setUserPaused(false); // 新しい曲の再生開始はユーザーの停止指示を解除する
     kickCount = 0;
     trackProgressed = false;
     try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
@@ -387,8 +422,8 @@
     // その場合はミュート再生リトライによる救済が必要なので、停止指示とは
     // みなさない。アプリのコントローラーボタン（togglePlay）は位置に
     // かかわらず常に停止指示として扱う。
-    if (e.data === 1) userPaused = false;
-    if (e.data === 2 && currentTimeSafe() >= 3) userPaused = true;
+    if (e.data === 1) setUserPaused(false);
+    if (e.data === 2 && currentTimeSafe() >= 3) setUserPaused(true);
     if (currentTimeSafe() >= 3) trackProgressed = true;
     // 新しい動画がキューされたら再キックの予算をリセットする
     // （プレイリスト方式で YouTube 側が次の曲へ進んだ場合の保険）
@@ -443,10 +478,16 @@
         onReady: function () {
           playerReady = true;
           if (videoId) {
-            player.loadVideoById(videoId);
-            applyShuffle();
-            tryPlay();
-            scheduleRetries();
+            if (startPaused) {
+              // v1.5.6: 一時停止が保存されていたらキューだけして再生しない
+              startPaused = false;
+              try { player.cueVideoById(videoId); } catch (e) {}
+            } else {
+              player.loadVideoById(videoId);
+              applyShuffle();
+              tryPlay();
+              scheduleRetries();
+            }
           } else if (queueMode) {
             // 自前キューの先頭曲から再生（リトライ込み）。
             // plモードで fetch 未完了の場合は、取得完了時に playCurrent が呼ばれる。
@@ -523,8 +564,8 @@
   window.togglePlay = function () {
     if (!player) return;
     try {
-      if (player.getPlayerState() === 1) { userPaused = true; player.pauseVideo(); }
-      else { userPaused = false; player.playVideo(); }
+      if (player.getPlayerState() === 1) { setUserPaused(true); player.pauseVideo(); }
+      else { setUserPaused(false); player.playVideo(); }
     } catch (e) {}
   };
 })();
