@@ -59,6 +59,8 @@
   var skipCount = 0;
   var mutedRetry = false;
   var userPaused = false;    // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）
+  var kickCount = 0;         // 現在の曲での自動再キック回数（上限あり）
+  var trackProgressed = false; // 現在の曲の再生位置が3秒を超えたか（超えたら再キックしない）
   var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
   var fallbackTried = false; // 代替方式（playerVars指定）での作り直し済みか
   var playerReady = false;   // プレイヤーの onReady が来たか（plモードの fetch 完了との待ち合わせ用）
@@ -157,6 +159,8 @@
   function playCurrent() {
     if (!player || queue.length === 0) return;
     userPaused = false; // 新しい曲の再生開始はユーザーの停止指示を解除する
+    kickCount = 0;
+    trackProgressed = false;
     try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
     tryPlay();
     scheduleRetries();
@@ -231,6 +235,10 @@
     // かかわらず常に停止指示として扱う。
     if (e.data === 1) userPaused = false;
     if (e.data === 2 && currentTimeSafe() >= 3) userPaused = true;
+    if (currentTimeSafe() >= 3) trackProgressed = true;
+    // 新しい動画がキューされたら再キックの予算をリセットする
+    // （プレイリスト方式で YouTube 側が次の曲へ進んだ場合の保険）
+    if (e.data === 5 && currentTimeSafe() < 3) { kickCount = 0; trackProgressed = false; }
     if (e.data === 5 || e.data === 3 || e.data === 1) {
       everStarted = true;
       applyShuffle(); // 読み込み直後の setShuffle が早すぎた場合の保険
@@ -305,6 +313,35 @@
     }
     createPlayer(false);
   };
+
+  // ウォッチドッグ（2026-12-05追加、ユーザー指示）: 再生が冒頭（位置3秒未満）で
+  // 止まったままになったら、5秒ごとに自動で再キックして再生を始める。
+  // 自動再生ポリシーで止められたケースでは3回目からミュート再生で救済し、
+  // 再生が進み始めたら音を戻す。1曲あたり最大10回まで。
+  // ユーザーが明示的に止めた場合（userPaused）と、再生が3秒を超えて進んだ曲
+  // （trackProgressed）には絶対に介入しない。
+  setInterval(function () {
+    if (!player || !playerReady || userPaused || trackProgressed) return;
+    var t = currentTimeSafe();
+    if (t >= 3) { trackProgressed = true; return; }
+    var s;
+    try { s = player.getPlayerState(); } catch (e) { return; }
+    if (mutedRetry && s === 1 && t >= 2) {
+      try { player.unMute(); } catch (e) {}
+      mutedRetry = false;
+      return;
+    }
+    if (s === 2 || s === 5 || s === -1) {
+      if (kickCount >= 10) return;
+      kickCount++;
+      try {
+        if (kickCount >= 3) { player.mute(); mutedRetry = true; }
+        player.playVideo();
+      } catch (e) {}
+      stateName = '自動再キック(' + kickCount + ')';
+      renderStatus();
+    }
+  }, 5000);
 
   // アプリ側の操作ボタンから呼ばれる関数
   window.nextTrack = function () {
