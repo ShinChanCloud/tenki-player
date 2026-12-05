@@ -192,9 +192,11 @@
   function scrollPlaylistToCurrent() {
     var list = document.getElementById('plist');
     var cur = list.querySelector('.prow.cur');
-    if (cur) {
-      list.scrollTop = Math.max(0, cur.offsetTop - list.clientHeight / 2 + 30);
-    }
+    if (!cur) return;
+    // offsetTop は offsetParent 基準でずれるため、矩形の差分で相対位置を出す
+    var delta = cur.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.scrollTop = Math.max(0,
+      list.scrollTop + delta - list.clientHeight / 2 + cur.offsetHeight / 2);
   }
 
   // ハイライトだけを現在の曲へ追随させる（一覧の再描画はしない）
