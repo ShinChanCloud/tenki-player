@@ -86,8 +86,8 @@
   var lastError = '-';
   var skipCount = 0;
   var mutedRetry = false;
-  var userPaused = readInitialPaused(); // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）。v1.5.6: 起動時はネイティブ側の保存値で初期化
-  var startPaused = userPaused; // v1.5.6: 起動時に一時停止が保存されていたら、最初の曲はキューだけして再生しない
+  var userPaused = readInitialPaused(); // ユーザーが明示的に一時停止した（自動リトライで再生を再開しない）。2026-12-06以降は起動時常に true（自動再生なし）
+  var startPaused = userPaused; // 起動時は最初の曲をキューだけして再生しない
   var kickCount = 0;         // 現在の曲での自動再キック回数（上限あり）
   var trackProgressed = false; // 現在の曲の再生位置が3秒を超えたか（超えたら再キックしない）
   var everStarted = false;   // 一度でもキュー/バッファ/再生状態になったか
@@ -224,6 +224,7 @@
     if (idx < 0 || idx >= queue.length) return;
     queueIndex = idx;
     skipCount = 0;
+    setUserPaused(false); // リストのタップは明示的な再生操作
     playCurrent();
   }
 
@@ -291,13 +292,17 @@
   // v1.5.6: 一時停止の意思をネイティブ側（SharedPreferences）に永続化する。
   // クッキー監視がアプリを force-stop＋再起動するたびにページが再読込され、
   // userPaused がリセットされて勝手に再生が再開してしまう問題への対策。
+  // 2026-12-06 ユーザー指示「自動再生されないようにして」: 起動・再読込時は
+  // 保存値にかかわらず常に一時停止状態で開始する（最初の曲はキューだけ）。
+  // 再生が始まるのは、ユーザーが再生ボタン／次へ・前へ／リストのタップなど
+  // 明示的な操作をしたときだけ。保存値も true に揃えておく。
   function readInitialPaused() {
     try {
-      if (window.ToroBridge && typeof window.ToroBridge.getPaused === 'function') {
-        return !!window.ToroBridge.getPaused();
+      if (window.ToroBridge && typeof window.ToroBridge.setPaused === 'function') {
+        window.ToroBridge.setPaused(true);
       }
-    } catch (e) { /* ブリッジが無ければ従来通り false（自動再生） */ }
-    return false;
+    } catch (e) { /* ブリッジが無ければページ内だけでも一時停止で開始する */ }
+    return true;
   }
 
   // userPaused の変更は必ずこの関数経由にする（変更のたびに永続化する）。
@@ -336,10 +341,12 @@
   // 自動再生リトライをこの曲の開始時点から適用する
   function playCurrent() {
     if (!player || queue.length === 0) return;
-    if (startPaused) {
+    if (startPaused || userPaused) {
       // v1.5.6: 起動時に一時停止が保存されていたら、最初の曲はキューに
-      // セットするだけで再生を始めない（止めたままにする）。以降の
-      // playCurrent（次へ・リストのタップ等）は通常通り再生する。
+      // セットするだけで再生を始めない（止めたままにする）。
+      // 2026-12-06: 自動再生なし方針により、一時停止中は自動経路
+      // （起動・エラースキップ等）からは常にキューだけにする。次へ・
+      // 前へ・リストのタップは呼び出し側で setUserPaused(false) 済み。
       startPaused = false;
       try { player.cueVideoById(queue[queueIndex]); } catch (e) {}
       renderStatus();
@@ -548,12 +555,13 @@
   // アプリ側の操作ボタンから呼ばれる関数
   window.nextTrack = function () {
     if (!player) return;
-    if (queueMode) { advanceQueue(); skipCount = 0; playCurrent(); return; }
+    if (queueMode) { setUserPaused(false); advanceQueue(); skipCount = 0; playCurrent(); return; }
     try { player.nextVideo(); } catch (e) {}
   };
   window.prevTrack = function () {
     if (!player) return;
     if (queueMode) {
+      setUserPaused(false); // 「前へ」ボタンは明示的な再生操作
       queueIndex = (queueIndex - 1 + queue.length) % queue.length;
       skipCount = 0;
       playCurrent();
