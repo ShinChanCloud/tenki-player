@@ -358,7 +358,6 @@
     trackProgressed = false;
     try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
     tryPlay();
-    scheduleRetries();
     renderStatus();
     updatePlaylistHighlight();
   }
@@ -368,26 +367,10 @@
     queueIndex = (queueIndex + 1) % queue.length;
   }
 
-  // 自動再生リトライ: 2/4/6秒に playVideo 再試行、8秒で mute して再生、10秒で unMute
-  // ただしユーザーが明示的に一時停止した場合は絶対に再開しない（2026-12-05修正:
-  // 曲の開始直後にタップで止めても、このリトライが再生を再開してしまい
-  // 「タップしても止まらない」ように見えた）
-  function scheduleRetries() {
-    [2000, 4000, 6000].forEach(function (ms) {
-      setTimeout(function () { if (!userPaused && !isPlaying()) tryPlay(); }, ms);
-    });
-    setTimeout(function () {
-      if (!userPaused && !isPlaying() && player) {
-        try { player.mute(); mutedRetry = true; player.playVideo(); } catch (e) {}
-      }
-    }, 8000);
-    setTimeout(function () {
-      if (mutedRetry && player) {
-        try { player.unMute(); } catch (e) {}
-        mutedRetry = false;
-      }
-    }, 10000);
-  }
+  // 自動再生リトライ（旧 scheduleRetries）は2026-12-06に全廃した。
+  // ユーザー指示「自動再生されないように」に従い、再生を始めるのは
+  // 明示的な操作（再生ボタン・前へ・次へ・リストのタップ）と、再生中の
+  // 曲が終わって次へ進む場合だけにする。
 
   function onPlayerError(e) {
     lastError = String(e.data);
@@ -423,14 +406,13 @@
   function onPlayerStateChange(e) {
     stateCode = e.data;
     stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
-    // 一時停止(2)をユーザーの停止指示として記録する。ただし再生位置が
-    // 3秒未満での一時停止は、自動再生ポリシーにより冒頭で止められただけの
-    // ことがある（実測: 再生中→位置0:01で一時停止になり固まる）。
-    // その場合はミュート再生リトライによる救済が必要なので、停止指示とは
-    // みなさない。アプリのコントローラーボタン（togglePlay）は位置に
-    // かかわらず常に停止指示として扱う。
+    // 一時停止(2)は、再生位置にかかわらず常にユーザーの停止指示として
+    // 記録する（2026-12-06変更: 自動再キック・自動リトライを全廃したため、
+    // 冒頭で止まった状態を救済する必要がなくなり、3秒未満の一時停止を
+    // 「停止指示ではない」とみなす例外も不要になった。この例外があると、
+    // 曲の冒頭で動画タップ等で止めたのに勝手に再生が再開してしまった）。
     if (e.data === 1) setUserPaused(false);
-    if (e.data === 2 && currentTimeSafe() >= 3) setUserPaused(true);
+    if (e.data === 2) setUserPaused(true);
     if (currentTimeSafe() >= 3) trackProgressed = true;
     // 新しい動画がキューされたら再キックの予算をリセットする
     // （プレイリスト方式で YouTube 側が次の曲へ進んだ場合の保険）
@@ -493,7 +475,6 @@
               player.loadVideoById(videoId);
               applyShuffle();
               tryPlay();
-              scheduleRetries();
             }
           } else if (queueMode) {
             // 自前キューの先頭曲から再生（リトライ込み）。
@@ -505,7 +486,6 @@
             }
             applyShuffle();
             tryPlay();
-            scheduleRetries();
           }
         },
         onStateChange: onPlayerStateChange,
@@ -523,34 +503,10 @@
     createPlayer(false);
   };
 
-  // ウォッチドッグ（2026-12-05追加、ユーザー指示）: 再生が冒頭（位置3秒未満）で
-  // 止まったままになったら、5秒ごとに自動で再キックして再生を始める。
-  // 自動再生ポリシーで止められたケースでは3回目からミュート再生で救済し、
-  // 再生が進み始めたら音を戻す。1曲あたり最大10回まで。
-  // ユーザーが明示的に止めた場合（userPaused）と、再生が3秒を超えて進んだ曲
-  // （trackProgressed）には絶対に介入しない。
-  setInterval(function () {
-    if (!player || !playerReady || userPaused || trackProgressed) return;
-    var t = currentTimeSafe();
-    if (t >= 3) { trackProgressed = true; return; }
-    var s;
-    try { s = player.getPlayerState(); } catch (e) { return; }
-    if (mutedRetry && s === 1 && t >= 2) {
-      try { player.unMute(); } catch (e) {}
-      mutedRetry = false;
-      return;
-    }
-    if (s === 2 || s === 5 || s === -1) {
-      if (kickCount >= 10) return;
-      kickCount++;
-      try {
-        if (kickCount >= 3) { player.mute(); mutedRetry = true; }
-        player.playVideo();
-      } catch (e) {}
-      stateName = '自動再キック(' + kickCount + ')';
-      renderStatus();
-    }
-  }, 5000);
+  // 再キック用ウォッチドッグ（2026-12-05追加）は2026-12-06に全廃した。
+  // ユーザー指示「自動再生されないように」に従い、止まった再生をページ側が
+  // 勝手に再開することは二度としない。止まったら、ユーザーが再生ボタンを
+  // 押すまで止まったままにする。
 
   // アプリ側の操作ボタンから呼ばれる関数
   window.nextTrack = function () {
