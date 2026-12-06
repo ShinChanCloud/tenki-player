@@ -8,21 +8,15 @@
 <style>
   html, body { margin:0; padding:0; background:#000; height:100%; overflow:hidden; }
   #page { position:absolute; inset:0; display:flex; flex-direction:column; background:#000; }
-  /* 動画エリア: 16:9。状態行の高さ（26px）を差し引いた残りに収まる幅にする。
-     パネル表示中は幅を絞って一覧の場所を空ける */
-  #wrap { position:relative; width:100%; max-width:calc((100vh - 26px) * 16 / 9);
-    aspect-ratio:16/9; flex:none; margin:0 auto; background:#000; }
+  /* 動画エリア: 幅いっぱいの 16:9。パネル表示中は幅を絞って一覧の場所を空ける */
+  #wrap { position:relative; width:100%; aspect-ratio:16/9; flex:none; background:#000; }
   body.panel-open #wrap { width:62%; margin:0 auto; }
   #player { position:absolute; inset:0; }
   #player iframe { width:100% !important; height:100% !important; }
-  /* 状態行: 2026-12-06 動画への被りをやめ、動画の下に独立した行として置く
-     （旧仕様は #wrap 内に absolute で重ねており、字幕やプログレスバーに被った） */
-  #status {
-    flex:none; height:26px; box-sizing:border-box;
-    color:#bdbdbd; background:#000;
-    font:12px/1.6 monospace; padding:2px 8px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-  }
+  /* 状態行: 2026-12-06 ユーザー指示で常時非表示にした。要素と更新処理は
+     残してあり、必要なときはこの display:none を外せばすぐ確認できる。
+     普段の状態確認はアプリ側の状態行（ブリッジ経由）で足りる。 */
+  #status { display:none; }
   /* プレイリストパネル（v1.5.5） */
   #panel { display:none; flex:1; min-height:0; flex-direction:column;
     background:#111; color:#eee; font-family:sans-serif; }
