@@ -8,14 +8,18 @@
 <style>
   html, body { margin:0; padding:0; background:#000; height:100%; overflow:hidden; }
   #page { position:absolute; inset:0; display:flex; flex-direction:column; background:#000; }
-  /* 動画エリア: 幅いっぱいの 16:9。パネル表示中は幅を絞って一覧の場所を空ける */
-  #wrap { position:relative; width:100%; aspect-ratio:16/9; flex:none; background:#000; }
+  /* 動画エリア: 16:9。状態行の高さ（26px）を差し引いた残りに収まる幅にする。
+     パネル表示中は幅を絞って一覧の場所を空ける */
+  #wrap { position:relative; width:100%; max-width:calc((100vh - 26px) * 16 / 9);
+    aspect-ratio:16/9; flex:none; margin:0 auto; background:#000; }
   body.panel-open #wrap { width:62%; margin:0 auto; }
   #player { position:absolute; inset:0; }
   #player iframe { width:100% !important; height:100% !important; }
+  /* 状態行: 2026-12-06 動画への被りをやめ、動画の下に独立した行として置く
+     （旧仕様は #wrap 内に absolute で重ねており、字幕やプログレスバーに被った） */
   #status {
-    position:absolute; left:0; right:0; bottom:0; z-index:5;
-    color:#bdbdbd; background:rgba(0,0,0,0.55);
+    flex:none; height:26px; box-sizing:border-box;
+    color:#bdbdbd; background:#000;
     font:12px/1.6 monospace; padding:2px 8px;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
@@ -41,7 +45,8 @@
 </head>
 <body>
 <div id="page">
-  <div id="wrap"><div id="player"></div><div id="status">初期化中…</div></div>
+  <div id="wrap"><div id="player"></div></div>
+  <div id="status">初期化中…</div>
   <div id="panel">
     <div id="panel-head">
       <span id="panel-title">プレイリスト</span>
@@ -445,13 +450,11 @@
       : queueMode ? 'キュー方式'
       : (useVarsList ? 'playerVars' : 'loadPlaylist');
     var wrap = document.getElementById('wrap');
-    // #status は #wrap 内に残す（消すと診断表示が消えるため、退避して戻す）
-    var st = document.getElementById('status');
+    // #status は #wrap の外（動画の下の独立行）にあるので、ここでは触らない
     wrap.innerHTML = '';
     var pd = document.createElement('div');
     pd.id = 'player';
     wrap.appendChild(pd);
-    if (st) wrap.appendChild(st);
     var vars = { autoplay: 1, playsinline: 1, rel: 0 };
     if (useVarsList) {
       vars.listType = 'playlist';
