@@ -434,10 +434,13 @@
       var vd = player && player.getVideoData ? player.getVideoData() : null;
       if (vd && vd.video_id) id = vd.video_id;
     } catch (e) {}
-    if (id) {
-      var img = cover.querySelector('img');
-      var src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
+    var img = cover.querySelector('img');
+    if (id && id.length === 11) {
+      var src = 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg';
       if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+      img.style.display = 'block';
+    } else {
+      img.style.display = 'none';
     }
     // 再生中(1)でも曲頭2.5秒は大きな再生ボタンが出るためカバーで隠す。
     // 曲間・バッファリング・一時停止・キュー済みも同様。
