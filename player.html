@@ -439,10 +439,12 @@
       var src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
       if (img.getAttribute('src') !== src) img.setAttribute('src', src);
     }
-    // 再生中(1)以外はカバーで隠す（曲間・バッファリング・一時停止・キュー済み）
-    if (stateCode === 1) cover.className = '';
+    // 再生中(1)でも曲頭2.5秒は大きな再生ボタンが出るためカバーで隠す。
+    // 曲間・バッファリング・一時停止・キュー済みも同様。
+    if (stateCode === 1 && currentTimeSafe() >= 2.5) cover.className = '';
     else cover.className = 'show';
   }
+  setInterval(updateCover, 300);
 
   function onPlayerStateChange(e) {
     stateCode = e.data;
