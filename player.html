@@ -13,6 +13,16 @@
   body.panel-open #wrap { width:62%; margin:0 auto; }
   #player { position:absolute; inset:0; }
   #player iframe { width:100% !important; height:100% !important; }
+  /* 一時停止カバー（2026-12-25）: YouTube側の巨大な再生ボタンが画面を
+     覆う問題を隠す。停止中はサムネイル＋小さい再生ボタンを被せる。 */
+  #paused-cover { position:absolute; inset:0; display:none; z-index:5;
+    background:#000; cursor:pointer; }
+  #paused-cover.show { display:block; }
+  #paused-cover img { width:100%; height:100%; object-fit:cover; display:block; }
+  #paused-cover .btn { position:absolute; left:50%; top:50%;
+    transform:translate(-50%,-50%); width:72px; height:72px; border-radius:50%;
+    background:rgba(0,0,0,.55); color:#fff; font-size:30px; line-height:72px;
+    text-align:center; }
   /* 状態行: 2026-12-06 ユーザー指示で常時非表示にした。要素と更新処理は
      残してあり、必要なときはこの display:none を外せばすぐ確認できる。
      普段の状態確認はアプリ側の状態行（ブリッジ経由）で足りる。 */
@@ -402,8 +412,41 @@
     renderStatus();
   }
 
+  function ensureCover() {
+    var wrap = document.getElementById('wrap');
+    var cover = document.getElementById('paused-cover');
+    if (!cover) {
+      cover = document.createElement('div');
+      cover.id = 'paused-cover';
+      cover.innerHTML = '<img alt=""><div class="btn">&#9654;</div>';
+      cover.addEventListener('click', function () {
+        setUserPaused(false);
+        tryPlay();
+      });
+      wrap.appendChild(cover);
+    }
+    return cover;
+  }
+  function updateCover() {
+    var cover = ensureCover();
+    var id = queue[queueIndex] || videoId || '';
+    try {
+      var vd = player && player.getVideoData ? player.getVideoData() : null;
+      if (vd && vd.video_id) id = vd.video_id;
+    } catch (e) {}
+    if (id) {
+      var img = cover.querySelector('img');
+      var src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
+      if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+    }
+    // 再生中(1)以外はカバーで隠す（曲間・バッファリング・一時停止・キュー済み）
+    if (stateCode === 1) cover.className = '';
+    else cover.className = 'show';
+  }
+
   function onPlayerStateChange(e) {
     stateCode = e.data;
+    updateCover();
     stateName = STATE_NAMES[String(e.data)] || ('不明(' + e.data + ')');
     // 一時停止(2)は、再生位置にかかわらず常にユーザーの停止指示として
     // 記録する（2026-12-06変更: 自動再キック・自動リトライを全廃したため、
@@ -449,6 +492,7 @@
     var pd = document.createElement('div');
     pd.id = 'player';
     wrap.appendChild(pd);
+    updateCover();
     var vars = { autoplay: 1, playsinline: 1, rel: 0 };
     if (useVarsList) {
       vars.listType = 'playlist';
