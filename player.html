@@ -62,9 +62,17 @@
 <script>
 (function () {
   var ORIGIN = 'https://shinchancloud.github.io';
-  var listId = new URLSearchParams(location.search).get('list');
-  var videoId = new URLSearchParams(location.search).get('v');
-  var idsParam = new URLSearchParams(location.search).get('ids');
+  var params = new URLSearchParams(location.search);
+  var listId = params.get('list');
+  // アプリはキャッシュ回避で &v=20261225c のような値を付けてくることがある。
+  // それを動画IDと誤認すると、プレイリストの曲が一切キューされず
+  // 再生ボタンが空振りする（2026-12-29 実機で発生）。動画IDとして
+  // 有効な形式（11文字）で、かつ pl/ids/list 指定が無いときだけ単体モードにする。
+  var rawVideoId = params.get('v');
+  var videoId = (rawVideoId && /^[A-Za-z0-9_-]{11}$/.test(rawVideoId)
+      && !params.get('pl') && !params.get('ids') && !listId)
+    ? rawVideoId : null;
+  var idsParam = params.get('ids');
   var idsArray = idsParam
     ? idsParam.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; })
     : [];
@@ -350,6 +358,7 @@
   // 自動再生リトライをこの曲の開始時点から適用する
   function playCurrent() {
     if (!player || queue.length === 0) return;
+    if (!(queueIndex >= 0 && queueIndex < queue.length)) queueIndex = 0;
     if (startPaused || userPaused) {
       // v1.5.6: 起動時に一時停止が保存されていたら、最初の曲はキューに
       // セットするだけで再生を始めない（止めたままにする）。
@@ -420,8 +429,13 @@
       cover.id = 'paused-cover';
       cover.innerHTML = '<img alt=""><div class="btn">&#9654;</div>';
       cover.addEventListener('click', function () {
-        setUserPaused(false);
-        tryPlay();
+        if (typeof window.togglePlay === 'function'
+            && player && player.getPlayerState() !== 1) {
+          window.togglePlay();
+        } else {
+          setUserPaused(false);
+          tryPlay();
+        }
       });
       wrap.appendChild(cover);
     }
@@ -557,13 +571,18 @@
   // アプリ側の操作ボタンから呼ばれる関数
   window.nextTrack = function () {
     if (!player) return;
-    if (queueMode) { setUserPaused(false); advanceQueue(); skipCount = 0; playCurrent(); return; }
+    if (queueMode) {
+      if (queue.length === 0) return; // 読込前に押されても index を壊さない
+      setUserPaused(false); startPaused = false;
+      advanceQueue(); skipCount = 0; playCurrent(); return;
+    }
     try { player.nextVideo(); } catch (e) {}
   };
   window.prevTrack = function () {
     if (!player) return;
     if (queueMode) {
-      setUserPaused(false); // 「前へ」ボタンは明示的な再生操作
+      if (queue.length === 0) return;
+      setUserPaused(false); startPaused = false; // 「前へ」ボタンは明示的な再生操作
       queueIndex = (queueIndex - 1 + queue.length) % queue.length;
       skipCount = 0;
       playCurrent();
@@ -574,8 +593,15 @@
   window.togglePlay = function () {
     if (!player) return;
     try {
-      if (player.getPlayerState() === 1) { setUserPaused(true); player.pauseVideo(); }
-      else { setUserPaused(false); player.playVideo(); }
+      var s = player.getPlayerState();
+      if (s === 1) { setUserPaused(true); player.pauseVideo(); }
+      else if (queueMode && s === -1 && queue.length > 0) {
+        // まだ何もキューされていない（未開始）ときは playVideo() が
+        // 空振りするので、キューの現在曲を直接読み込んで再生する。
+        setUserPaused(false); startPaused = false; skipCount = 0;
+        playCurrent();
+      }
+      else { setUserPaused(false); startPaused = false; player.playVideo(); }
     } catch (e) {}
   };
 })();
