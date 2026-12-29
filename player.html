@@ -26,7 +26,10 @@
   /* 状態行: 2026-12-06 ユーザー指示で常時非表示にした。要素と更新処理は
      残してあり、必要なときはこの display:none を外せばすぐ確認できる。
      普段の状態確認はアプリ側の状態行（ブリッジ経由）で足りる。 */
-  #status { display:none; }
+  /* 診断用に一時表示中（2026-12-29）。原因判明後に display:none へ戻す */
+  #status { position:absolute; left:0; top:0; z-index:99; color:#0f0;
+    background:rgba(0,0,0,.75); font-size:13px; padding:4px 8px;
+    font-family:monospace; }
   /* プレイリストパネル（v1.5.5） */
   #panel { display:none; flex:1; min-height:0; flex-direction:column;
     background:#111; color:#eee; font-family:sans-serif; }
@@ -293,7 +296,10 @@
             ? ' / ids: ' + queue.length + '件 / 現在 ' + (queueIndex + 1) + '/' + queue.length +
               '曲目 / ' + (queue[queueIndex] ? queue[queueIndex].slice(0, 12) : '-')
             : ' / list: ' + (listId ? listId.slice(0, 12) : 'なし')) +
-      ' / 方式: ' + loadMode;
+      ' / 方式: ' + loadMode +
+      ' / ready:' + playerReady + ' player:' + !!player +
+      ' YT:' + (typeof YT !== 'undefined' && !!YT.Player) +
+      ' code:' + stateCode + ' paused:' + userPaused + '/' + startPaused;
   }
   setInterval(renderStatus, 500);
   renderStatus();
