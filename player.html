@@ -111,6 +111,21 @@
   var fallbackTried = false; // 代替方式（playerVars指定）での作り直し済みか
   var playerReady = false;   // プレイヤーの onReady が来たか（plモードの fetch 完了との待ち合わせ用）
   var loadMode = 'loadPlaylist';
+  // ---- 2026-12-29 三段階ブラッシュアップ ----
+  // CM検知: 再生中なのに getVideoData().video_id がキューの曲と違う状態が
+  // 続いたら広告とみなし、サムネイルカバーで映像を隠して消音する。
+  // 本編に戻ったらカバーを外して音を戻す。
+  var adSuspected = false;
+  var adMismatchSince = 0;
+  var mutedForAd = false;
+  // 再生ウォッチドッグ: ユーザーが再生を指示している間だけ働く。
+  // バッファリングが長い／再生位置が進まない場合は、同じ曲を
+  // プレイヤーごと作り直して再開し、それでもダメなら次の曲へ。
+  var reloadCount = 0;       // 現在の曲での作り直し回数（上限2）
+  var bufferingSince = 0;
+  var lastProgressTime = -1;
+  var lastProgressAt = 0;
+  var pendingResume = null;  // 作り直し後の再開指示 {seconds, play}
 
   var STATE_NAMES = {
     '-1': '未開始', '0': '終了', '1': '再生中',
@@ -377,6 +392,9 @@
     setUserPaused(false); // 新しい曲の再生開始はユーザーの停止指示を解除する
     kickCount = 0;
     trackProgressed = false;
+    reloadCount = 0;
+    resetWatchdog();
+    clearAdState();
     try { player.loadVideoById(queue[queueIndex]); } catch (e) {}
     tryPlay();
     renderStatus();
@@ -424,6 +442,130 @@
     renderStatus();
   }
 
+  function resetWatchdog() {
+    bufferingSince = 0;
+    lastProgressTime = -1;
+    lastProgressAt = Date.now();
+  }
+
+  function clearAdState() {
+    adSuspected = false;
+    adMismatchSince = 0;
+    if (mutedForAd) {
+      mutedForAd = false;
+      try { player.unMute(); } catch (e) {}
+    }
+  }
+
+  function loadedVideoId() {
+    try {
+      var vd = player && player.getVideoData ? player.getVideoData() : null;
+      return vd && vd.video_id ? vd.video_id : '';
+    } catch (e) { return ''; }
+  }
+
+  // プレイヤーを作り直して現在の曲を再開する。埋め込みセッションが
+  // 未ログイン状態で確立してしまった場合（クッキー取り込み前に
+  // キューされた等）に、最新のクッキーでセッションを張り直すため。
+  function reloadCurrent(play, seconds) {
+    if (!queueMode || queue.length === 0) return;
+    pendingResume = {
+      play: !!play,
+      seconds: (typeof seconds === 'number' && seconds > 0) ? seconds : 0
+    };
+    clearAdState();
+    resetWatchdog();
+    try { if (player && player.destroy) player.destroy(); } catch (e) {}
+    player = null;
+    playerReady = false;
+    stateCode = -1;
+    createPlayer(false);
+  }
+
+  // アプリ側: 再生開始直前にクッキーが変わっていたら、古いセッションの
+  // まま再生せず、プレイヤーを作り直してから現在の曲を再生する。
+  window.reauthPlay = function () {
+    if (!queueMode || queue.length === 0) { window.togglePlay(); return; }
+    setUserPaused(false); startPaused = false; skipCount = 0;
+    var sec = adSuspected ? 0 : currentTimeSafe();
+    reloadCount = 0;
+    reloadCurrent(true, sec);
+  };
+
+  // アプリ側: 一時停止中にクッキーが変わったら、再生は始めずに
+  // プレイヤーだけ作り直して現在の曲をキューし直す。
+  window.reauthCue = function () {
+    if (!queueMode || queue.length === 0) return;
+    if (!userPaused) return; // 再生中は触らない
+    reloadCurrent(false, 0);
+  };
+
+  // CM検知＋再生ウォッチドッグ（500ms間隔）。
+  // 一時停止は常にユーザーの停止指示なので、その間は何もしない。
+  setInterval(function () {
+    if (!player || !queueMode || queue.length === 0) return;
+    var now = Date.now();
+    // --- CM検知 ---
+    if (stateCode === 1 && !userPaused) {
+      var vid = loadedVideoId();
+      var expected = queue[queueIndex] || '';
+      if (vid && expected && vid !== expected) {
+        if (!adMismatchSince) adMismatchSince = now;
+        if (!adSuspected && now - adMismatchSince >= 1500) {
+          adSuspected = true;
+          try { player.mute(); mutedForAd = true; } catch (e) {}
+          bridge('onAd', 'detected');
+          updateCover();
+        }
+      } else {
+        adMismatchSince = 0;
+        if (adSuspected) {
+          clearAdState();
+          bridge('onAd', 'cleared');
+          updateCover();
+        }
+      }
+    }
+    // --- ウォッチドッグ（再生指示中のみ） ---
+    if (userPaused || stateCode === 2 || stateCode === -1
+        || stateCode === 5 || stateCode === 0) {
+      resetWatchdog();
+      return;
+    }
+    if (stateCode === 3) {
+      if (!bufferingSince) bufferingSince = now;
+      if (now - bufferingSince >= 15000) recoverStuck();
+      return;
+    }
+    bufferingSince = 0;
+    if (stateCode === 1 && !adSuspected) {
+      var t = currentTimeSafe();
+      if (t > lastProgressTime + 0.5) {
+        lastProgressTime = t;
+        lastProgressAt = now;
+      } else if (now - lastProgressAt >= 10000) {
+        recoverStuck();
+      }
+    }
+  }, 500);
+
+  function recoverStuck() {
+    resetWatchdog();
+    if (reloadCount < 2) {
+      reloadCount++;
+      stateName = '再生停滞→作り直し(' + reloadCount + '/2)';
+      bridge('onAd', 'recover' + reloadCount);
+      reloadCurrent(true, adSuspected ? 0 : currentTimeSafe());
+    } else {
+      stateName = '再生停滞→次の曲へ';
+      bridge('onAd', 'skip');
+      reloadCount = 0;
+      advanceQueue();
+      playCurrent();
+    }
+    renderStatus();
+  }
+
   function ensureCover() {
     var wrap = document.getElementById('wrap');
     var cover = document.getElementById('paused-cover');
@@ -446,11 +588,8 @@
   }
   function updateCover() {
     var cover = ensureCover();
-    var id = queue[queueIndex] || videoId || '';
-    try {
-      var vd = player && player.getVideoData ? player.getVideoData() : null;
-      if (vd && vd.video_id) id = vd.video_id;
-    } catch (e) {}
+    // サムネイルはキューの曲を優先する（広告の映像・サムネイルを出さない）
+    var id = queue[queueIndex] || videoId || loadedVideoId();
     var img = cover.querySelector('img');
     if (id && id.length === 11) {
       var src = 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg';
@@ -461,7 +600,8 @@
     }
     // 再生中(1)でも曲頭2.5秒は大きな再生ボタンが出るためカバーで隠す。
     // 曲間・バッファリング・一時停止・キュー済みも同様。
-    if (stateCode === 1 && currentTimeSafe() >= 2.5) cover.className = '';
+    // CM疑い（adSuspected）の間もカバーで隠し続ける。
+    if (stateCode === 1 && currentTimeSafe() >= 2.5 && !adSuspected) cover.className = '';
     else cover.className = 'show';
   }
   setInterval(updateCover, 300);
@@ -490,7 +630,10 @@
       updatePlaylistHighlight(); // パネル表示中はハイライトを現在の曲へ追随
       var title = '';
       try { title = player.getVideoData().title || ''; } catch (err) {}
-      bridge('onTitle', title);
+      // 広告のタイトルで曲名表示を上書きしない
+      if (!queueMode || loadedVideoId() === (queue[queueIndex] || '')) {
+        bridge('onTitle', title);
+      }
     }
     if (e.data === 0 && queueMode) {
       // キュー方式: 曲が終わったら自前キューで次の曲へ（末尾なら先頭へループ）
@@ -542,7 +685,24 @@
           } else if (queueMode) {
             // 自前キューの先頭曲から再生（リトライ込み）。
             // plモードで fetch 未完了の場合は、取得完了時に playCurrent が呼ばれる。
-            if (queue.length > 0) playCurrent();
+            if (pendingResume && queue.length > 0) {
+              var pr = pendingResume;
+              pendingResume = null;
+              resetWatchdog();
+              if (pr.play) {
+                setUserPaused(false); startPaused = false;
+                try {
+                  player.loadVideoById({
+                    videoId: queue[queueIndex],
+                    startSeconds: pr.seconds
+                  });
+                } catch (e) {}
+                tryPlay();
+              } else {
+                try { player.cueVideoById(queue[queueIndex]); } catch (e) {}
+              }
+              updatePlaylistHighlight();
+            } else if (queue.length > 0) playCurrent();
           } else {
             if (!useVarsList) {
               player.loadPlaylist({ listType: 'playlist', list: listId, index: 0 });
